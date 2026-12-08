@@ -11,6 +11,9 @@ import { Hero } from "./_sections/hero";
 import { VideoShowcase } from "./_sections/video-showcase";
 
 export const metadata: Metadata = {
+  title: { absolute: "Social Media Agency Singapore | Envis8ge" },
+  description:
+    "Envis8ge is a boutique social media agency in Singapore. We plan content, run Meta ads and build landing pages for lead generation.",
   alternates: { canonical: "/" },
 };
 

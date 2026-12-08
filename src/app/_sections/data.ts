@@ -7,8 +7,8 @@
  */
 
 export const hero = {
-  heading: "Trusted by brands since 2013",
-  body: "Our clients love us for our fuss-free and transparent approach towards Social Media Marketing. A boutique social media agency with a regional team, we've partnered with brands and organizations across different industries since 2013.",
+  heading: "Social media agency in Singapore",
+  body: "Envis8ge plans social content, runs Meta ads and builds landing pages for lead generation. Trusted by brands since 2013.",
 };
 
 /**
