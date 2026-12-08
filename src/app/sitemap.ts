@@ -18,6 +18,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     "/contact-us",
     "/leadgenads",
     "/websites",
+    "/landingpagesamples",
   ].map((path) => ({ url: `${siteConfig.url}${path}` }));
   const articlePages = publishedArticles(articles).map((article) => ({
     url: `${siteConfig.url}/blog/${article.slug}`,
