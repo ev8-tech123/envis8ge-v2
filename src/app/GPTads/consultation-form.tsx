@@ -75,8 +75,11 @@ export function GptAdsForm() {
             "Unable to send your enquiry. Please try again or email contact@envis8ge.com."
         );
       }
+      // The server answers `track: false` for leads held for manual review,
+      // which must not be reported to OpenAI Ads as conversions.
+      const result = await response.json().catch(() => null);
       setStatus("success");
-      measureGptAdsLead(gptAdsEventId);
+      if (result?.track !== false) measureGptAdsLead(gptAdsEventId);
       window.dispatchEvent(
         new CustomEvent("envis8ge:gptads-enquiry-submitted")
       );

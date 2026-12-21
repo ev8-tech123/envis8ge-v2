@@ -172,6 +172,8 @@ interface SendInternalLeadNotificationInput {
   message: string;
   recipients?: string[];
   subject?: string;
+  /** Lines shown above the lead details, e.g. a "Possibly Fake" warning. */
+  reviewNote?: string[];
   requireDelivery?: boolean;
 }
 
@@ -192,6 +194,7 @@ export async function sendInternalLeadNotification({
   message,
   recipients = INTERNAL_LEAD_NOTIFICATION_RECIPIENTS,
   subject,
+  reviewNote,
   requireDelivery = false,
 }: SendInternalLeadNotificationInput): Promise<void> {
   try {
@@ -208,6 +211,7 @@ export async function sendInternalLeadNotification({
         subject:
           subject ?? `New contact form lead: ${firstName} ${lastName}`.trim(),
         text: [
+          ...(reviewNote?.length ? [...reviewNote, ""] : []),
           `Name: ${firstName} ${lastName}`,
           `Email: ${email}`,
           `Phone: ${phone}`,
