@@ -22,7 +22,7 @@ import {
   type CountryCode,
 } from "libphonenumber-js/max";
 import { DISPOSABLE_EMAIL_DOMAINS_LIST } from "./disposable-email-domains";
-import type { CheckResult, RateLimiterBinding } from "./anti-spam";
+import type { CheckResult } from "./anti-spam";
 
 /* ------------------------------------------------------------------ */
 /* Email                                                               */
@@ -467,42 +467,78 @@ async function sha256Hex(text: string): Promise<string> {
     .join("");
 }
 
+/** The CONTACT_EMAIL_LIMITER Durable Object namespace binding (RPC). */
+export interface EmailLimiterNamespace {
+  idFromName(name: string): unknown;
+  get(id: unknown): {
+    hit(): Promise<{ allowed: boolean; count: number; retryAt: number }>;
+  };
+}
+
+const EMAIL_LIMITER_TIMEOUT_MS = 3_000;
+
 /**
- * Limits repeated submissions from the same email address, across IPs.
- * The key is a hash, so no email address is sent to the rate limiter.
- * Fails closed (503) like the per-IP limiter if the binding is missing.
+ * Strict per-email limit (3 accepted submissions per 10 minutes per
+ * address, across IPs and locations), enforced by the ContactEmailLimiter
+ * Durable Object — one instance per hashed address, so no email address
+ * leaves this Worker.
+ *
+ *   binding missing      -> 503 (fail closed: a deployment/config error)
+ *   object unreachable   -> allowed, error logged (fail open: Turnstile and
+ *                           the IP limit still protect the form, and an
+ *                           outage must not lose real leads)
+ *   over the limit       -> 429 email_rate_limited
  */
 export async function checkEmailRateLimit(
-  limiter: RateLimiterBinding | undefined,
+  limiter: EmailLimiterNamespace | undefined,
   email: string
 ): Promise<CheckResult> {
-  const unavailable: CheckResult = {
-    ok: false,
-    status: 503,
-    code: "unavailable",
-    error:
-      "Our contact form is temporarily unavailable. Please try again shortly or email contact@envis8ge.com.",
-  };
-  if (!limiter || typeof limiter.limit !== "function") {
+  if (
+    !limiter ||
+    typeof limiter.idFromName !== "function" ||
+    typeof limiter.get !== "function"
+  ) {
     console.error(
-      "Anti-spam: CONTACT_EMAIL_RATE_LIMITER binding is not configured — rejecting submission (fail closed)."
+      "Anti-spam: CONTACT_EMAIL_LIMITER binding is not configured — rejecting submission (fail closed)."
     );
-    return unavailable;
+    return {
+      ok: false,
+      status: 503,
+      code: "unavailable",
+      error:
+        "Our contact form is temporarily unavailable. Please try again shortly or email contact@envis8ge.com.",
+    };
   }
+
+  let result: { allowed: boolean; retryAt: number };
   try {
-    const key = `email:${await sha256Hex(normalizeEmailForLimit(email))}`;
-    const { success } = await limiter.limit({ key });
-    if (success) return { ok: true };
+    const name = await sha256Hex(normalizeEmailForLimit(email));
+    const stub = limiter.get(limiter.idFromName(name));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    result = await Promise.race([
+      stub.hit(),
+      new Promise<never>((_, rejectTimeout) => {
+        timer = setTimeout(
+          () => rejectTimeout(new Error("timed out")),
+          EMAIL_LIMITER_TIMEOUT_MS
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
   } catch (error) {
-    console.error("Anti-spam: email rate limiter call failed:", error);
-    return unavailable;
+    console.error(
+      "Anti-spam: per-email limiter unreachable — allowing submission:",
+      String(error)
+    );
+    return { ok: true };
   }
+
+  if (result.allowed) return { ok: true };
   console.warn("Anti-spam: per-email rate limit exceeded.");
+  const minutes = Math.max(1, Math.ceil((result.retryAt - Date.now()) / 60_000));
   return {
     ok: false,
     status: 429,
     code: "email_rate_limited",
-    error:
-      "We've just received a message from this email address. Please wait a minute before sending another.",
+    error: `We've already received several messages from this email address. Please wait about ${minutes} minute${minutes === 1 ? "" : "s"} before sending another, or email contact@envis8ge.com.`,
   };
 }

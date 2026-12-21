@@ -1,7 +1,9 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "envis8ge-web",
-  "main": ".open-next/worker.js",
+  // OpenNext custom worker: reuses .open-next/worker.js and adds the
+  // ContactEmailLimiter Durable Object (see custom-worker.ts).
+  "main": "custom-worker.ts",
   "compatibility_date": "2026-08-08",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": {
@@ -28,14 +30,19 @@
       "name": "CONTACT_RATE_LIMITER",
       "namespace_id": "1001",
       "simple": { "limit": 3, "period": 60 }
-    },
-    // Per-email limit for /api/contact (2 submissions per minute per
-    // address, keyed by a hash of the normalised email). Workers rate
-    // limits only support 10 s or 60 s periods.
-    {
-      "name": "CONTACT_EMAIL_RATE_LIMITER",
-      "namespace_id": "1002",
-      "simple": { "limit": 2, "period": 60 }
     }
+  ],
+  // Strict per-email limit for /api/contact: 3 submissions per 10 minutes
+  // per address, one SQLite-backed Durable Object per hashed address
+  // (src/durable-objects/contact-email-limiter.ts, exported from
+  // custom-worker.ts). Missing binding -> 503; object unreachable -> the
+  // submission is allowed and the error logged.
+  "durable_objects": {
+    "bindings": [
+      { "name": "CONTACT_EMAIL_LIMITER", "class_name": "ContactEmailLimiter" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1-contact-email-limiter", "new_sqlite_classes": ["ContactEmailLimiter"] }
   ]
 }
