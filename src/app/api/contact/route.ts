@@ -6,6 +6,14 @@ import {
 } from "@/lib/gptads-conversions";
 
 import {
+  checkRateLimit,
+  clientIp,
+  verifyFormToken,
+  verifyTurnstile,
+  type CheckResult,
+} from "@/lib/anti-spam";
+import { validateContactContent } from "@/lib/contact-validation";
+import {
   sendInternalLeadNotification,
   triggerResendEvent,
   upsertResendContact,
@@ -21,6 +29,13 @@ interface ContactPayload {
   newsletterOptIn?: boolean;
   gptAdsEventId?: string;
   gptAdsOppref?: string;
+  // Anti-spam fields — never forwarded to Resend or any integration.
+  turnstileToken?: string;
+  formToken?: string;
+  companyFax?: string;
+  // GPT Ads form only: the raw fields its `message` is composed from.
+  website?: string;
+  budget?: string;
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -44,7 +59,19 @@ function isValidPayload(body: unknown): body is ContactPayload {
       typeof b.newsletterOptIn === "boolean") &&
     (b.gptAdsEventId === undefined || isGptAdsEventId(b.gptAdsEventId)) &&
     (b.gptAdsOppref === undefined ||
-      (typeof b.gptAdsOppref === "string" && b.gptAdsOppref.length <= 2048))
+      (typeof b.gptAdsOppref === "string" && b.gptAdsOppref.length <= 2048)) &&
+    (b.website === undefined || typeof b.website === "string") &&
+    (b.budget === undefined || typeof b.budget === "string")
+  );
+}
+
+function reject(result: Extract<CheckResult, { ok: false }>) {
+  return NextResponse.json(
+    { error: result.error, code: result.code },
+    {
+      status: result.status,
+      headers: result.status === 429 ? { "Retry-After": "60" } : undefined,
+    }
   );
 }
 
@@ -55,6 +82,18 @@ function isValidPayload(body: unknown): body is ContactPayload {
  * GHL embed no longer handles submissions on this site.
  */
 export async function POST(request: Request) {
+  const { env } = getCloudflareContext();
+  const ip = clientIp(request);
+
+  // ---- Anti-spam gate -------------------------------------------------
+  // All five layers run here, BEFORE any Resend contact, notification
+  // email, automation event or GPT Ads conversion below. A submission
+  // that fails any layer returns early and triggers nothing downstream.
+
+  // Layer 4: rate limit (3/min/IP) — checked before reading the body.
+  const rateLimit = await checkRateLimit(env.CONTACT_RATE_LIMITER, ip);
+  if (!rateLimit.ok) return reject(rateLimit);
+
   let body: unknown;
   try {
     body = await request.json();
@@ -65,6 +104,18 @@ export async function POST(request: Request) {
     );
   }
 
+  // Layer 2: honeypot. Bots get a normal-looking success response; the
+  // submission is silently discarded.
+  if (
+    body &&
+    typeof body === "object" &&
+    typeof (body as Record<string, unknown>).companyFax === "string" &&
+    ((body as Record<string, unknown>).companyFax as string).trim() !== ""
+  ) {
+    console.warn("Anti-spam: honeypot filled — submission discarded.");
+    return NextResponse.json({ ok: true });
+  }
+
   if (!isValidPayload(body)) {
     return NextResponse.json(
       { error: "Please fill in all required fields with valid values." },
@@ -72,7 +123,34 @@ export async function POST(request: Request) {
     );
   }
 
-  const { env } = getCloudflareContext();
+  // Layer 3: minimum time since the form loaded, from a server-signed token.
+  const formToken = await verifyFormToken(
+    env.FORM_TOKEN_SECRET,
+    body.formToken
+  );
+  if (!formToken.ok) return reject(formToken);
+
+  // Layer 5: content validation (meaningful message, no junk).
+  const contentError = validateContactContent(body);
+  if (contentError) {
+    return NextResponse.json(
+      { error: contentError, code: "invalid_content" },
+      { status: 400 }
+    );
+  }
+
+  // Layer 1: Cloudflare Turnstile, verified with Siteverify (last because
+  // it's a network call).
+  const turnstile = await verifyTurnstile({
+    secret: env.TURNSTILE_SECRET_KEY,
+    token: body.turnstileToken,
+    ip,
+    expectedHostname: new URL(request.url).hostname,
+    allowTestKeys: env.TURNSTILE_ALLOW_TEST_KEYS === "true",
+  });
+  if (!turnstile.ok) return reject(turnstile);
+  // ---- End anti-spam gate ---------------------------------------------
+
   const apiKey = env.RESEND_API_KEY;
   const segmentId = env.RESEND_SEGMENT_ID;
 

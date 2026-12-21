@@ -2,6 +2,12 @@
 import { useState } from "react";
 import Image from "next/image";
 import { ArrowUpRight, CheckCircle2 } from "lucide-react";
+import { Turnstile } from "@/components/ui/turnstile";
+import { isFormSessionError, useFormSession } from "@/hooks/use-form-session";
+import {
+  composeGptAdsMessage,
+  GPTADS_BUDGET_OPTIONS,
+} from "@/lib/contact-validation";
 import styles from "./page.module.css";
 import { getGptAdsAttribution, measureGptAdsLead } from "./pixel";
 const WHATSAPP_URL = "https://wa.link/jzk68z";
@@ -10,6 +16,12 @@ export function GptAdsForm() {
     "idle" | "loading" | "success" | "error"
   >("idle");
   const [error, setError] = useState("");
+  // Anti-spam: Turnstile token + server-signed form session (see
+  // src/lib/anti-spam.ts). The companyFax honeypot below is also sent to
+  // the server, which silently discards any submission that fills it.
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  const formSession = useFormSession();
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (status === "loading") return;
@@ -22,11 +34,19 @@ export function GptAdsForm() {
       setStatus("error");
       return;
     }
+    if (!turnstileToken) {
+      setError(
+        "Please wait for the verification above the button to complete, then submit again."
+      );
+      setStatus("error");
+      return;
+    }
     const [firstName, ...remainingName] = name.split(/\s+/);
     setStatus("loading");
     setError("");
     const gptAdsEventId = crypto.randomUUID();
     try {
+      if (!formSession.getToken()) await formSession.refresh();
       const response = await fetch("/api/contact", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -39,15 +59,17 @@ export function GptAdsForm() {
           newsletterOptIn: true,
           gptAdsEventId,
           gptAdsOppref: getGptAdsAttribution(),
-          message:
-            "Source: /GPTads\nCompany website: " +
-            value("website") +
-            "\nMonthly advertising budget: " +
-            value("budget"),
+          message: composeGptAdsMessage(value("website"), value("budget")),
+          website: value("website"),
+          budget: value("budget"),
+          turnstileToken,
+          formToken: formSession.getToken(),
+          companyFax: String(data.get("companyFax") || ""),
         }),
       });
       if (!response.ok) {
         const result = await response.json().catch(() => null);
+        if (isFormSessionError(result?.code)) void formSession.refresh();
         throw new Error(
           result?.error ||
             "Unable to send your enquiry. Please try again or email contact@envis8ge.com."
@@ -59,6 +81,8 @@ export function GptAdsForm() {
         new CustomEvent("envis8ge:gptads-enquiry-submitted")
       );
     } catch (err) {
+      // Turnstile tokens are single-use — get a fresh one for a retry.
+      setTurnstileReset((n) => n + 1);
       setError(
         err instanceof Error
           ? err.message
@@ -149,11 +173,9 @@ export function GptAdsForm() {
             <option value="" disabled>
               Select a rough budget
             </option>
-            <option>Below S$1,000</option>
-            <option>S$1,000–S$3,000</option>
-            <option>S$3,000–S$5,000</option>
-            <option>Above S$5,000</option>
-            <option>I’d like your recommendation</option>
+            {GPTADS_BUDGET_OPTIONS.map((option) => (
+              <option key={option}>{option}</option>
+            ))}
           </select>
         </label>
         <div hidden>
@@ -162,6 +184,11 @@ export function GptAdsForm() {
             <input name="companyFax" tabIndex={-1} autoComplete="off" />
           </label>
         </div>
+        <Turnstile
+          onToken={setTurnstileToken}
+          resetSignal={turnstileReset}
+          className="min-h-[65px]"
+        />
         <p className={styles.submissionNotice}>
           By submitting this form, you agree that Envis8ge will use these
           details to contact you about your enquiry and send you marketing
