@@ -12,7 +12,11 @@ import {
   verifyTurnstile,
   type CheckResult,
 } from "@/lib/anti-spam";
-import { validateContactContent } from "@/lib/contact-validation";
+import {
+  GPTADS_SERVICE,
+  validateContactContent,
+} from "@/lib/contact-validation";
+import { assessLeadQuality, checkEmailRateLimit } from "@/lib/lead-quality";
 import {
   sendInternalLeadNotification,
   triggerResendEvent,
@@ -149,6 +153,35 @@ export async function POST(request: Request) {
     allowTestKeys: env.TURNSTILE_ALLOW_TEST_KEYS === "true",
   });
   if (!turnstile.ok) return reject(turnstile);
+
+  // Per-email rate limit: repeated submissions from one address, even
+  // across different IPs.
+  const emailLimit = await checkEmailRateLimit(
+    env.CONTACT_EMAIL_RATE_LIMITER,
+    body.email
+  );
+  if (!emailLimit.ok) return reject(emailLimit);
+
+  // Lead quality: do the contact details look real? (src/lib/lead-quality.ts)
+  // Clearly fake details are rejected; borderline ones are flagged
+  // "Possibly Fake" and only reach the team's inbox (see below).
+  const quality = await assessLeadQuality({
+    firstName: body.firstName,
+    lastName: body.lastName,
+    phone: body.phone,
+    email: body.email,
+    message: body.message,
+    isGptAds: body.service.trim() === GPTADS_SERVICE,
+  });
+  if (quality.kind === "reject") {
+    console.warn(`Lead quality: rejected — ${quality.reason}.`);
+    return reject(quality.result);
+  }
+  const possiblyFake = quality.kind === "flag";
+  if (possiblyFake)
+    console.warn(
+      `Lead quality: flagged as Possibly Fake — ${quality.reasons.join("; ")}.`
+    );
   // ---- End anti-spam gate ---------------------------------------------
 
   const apiKey = env.RESEND_API_KEY;
@@ -172,6 +205,35 @@ export async function POST(request: Request) {
     const service = body.service.trim();
     const message = body.message.trim();
     const isGptAds = service === "ChatGPT Ads consultation";
+
+    if (possiblyFake) {
+      // Possibly Fake: notify the team for manual review ONLY. No Resend
+      // contact or segment, no nurture/marketing events, no GPT Ads
+      // conversion — and `track: false` stops the GPT Ads page's browser
+      // pixel. The visitor still sees the normal success message.
+      const leadName = [firstName, lastName].filter(Boolean).join(" ");
+      await sendInternalLeadNotification({
+        apiKey,
+        firstName,
+        lastName,
+        phone,
+        email,
+        service,
+        message,
+        ...(isGptAds ? { recipients: ["shawn@envis8ge.com"] } : {}),
+        subject: `[Possibly Fake] ${isGptAds ? "New ChatGPT Ads enquiry" : "New contact form lead"}: ${leadName}`,
+        reviewNote: [
+          "⚠ POSSIBLY FAKE — please review manually.",
+          "This lead was NOT added to Resend and did NOT trigger any welcome, newsletter or ad-conversion events.",
+          `Why it was flagged: ${quality.kind === "flag" ? quality.reasons.join("; ") : ""}.`,
+          "If it is genuine, add the contact in Resend or reply to them directly.",
+        ],
+        // This email is the only record of the lead, so surface a
+        // delivery failure to the visitor instead of losing it.
+        requireDelivery: true,
+      });
+      return NextResponse.json({ ok: true, track: false });
+    }
 
     await upsertResendContact({
       apiKey,

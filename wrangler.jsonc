@@ -28,6 +28,14 @@
       "name": "CONTACT_RATE_LIMITER",
       "namespace_id": "1001",
       "simple": { "limit": 3, "period": 60 }
+    },
+    // Per-email limit for /api/contact (2 submissions per minute per
+    // address, keyed by a hash of the normalised email). Workers rate
+    // limits only support 10 s or 60 s periods.
+    {
+      "name": "CONTACT_EMAIL_RATE_LIMITER",
+      "namespace_id": "1002",
+      "simple": { "limit": 2, "period": 60 }
     }
   ]
 }

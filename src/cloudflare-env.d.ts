@@ -8,4 +8,5 @@ interface CloudflareEnv {
   FORM_TOKEN_SECRET?: string; // Worker secret
   TURNSTILE_ALLOW_TEST_KEYS?: string; // local .dev.vars only — never in production
   CONTACT_RATE_LIMITER?: import("./lib/anti-spam").RateLimiterBinding;
+  CONTACT_EMAIL_RATE_LIMITER?: import("./lib/anti-spam").RateLimiterBinding;
 }
