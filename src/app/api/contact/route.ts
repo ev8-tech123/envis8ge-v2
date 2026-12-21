@@ -157,7 +157,7 @@ export async function POST(request: Request) {
   // Per-email rate limit: repeated submissions from one address, even
   // across different IPs.
   const emailLimit = await checkEmailRateLimit(
-    env.CONTACT_EMAIL_RATE_LIMITER,
+    env.CONTACT_EMAIL_LIMITER,
     body.email
   );
   if (!emailLimit.ok) return reject(emailLimit);
