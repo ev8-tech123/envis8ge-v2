@@ -1,10 +1,18 @@
 "use client";
 
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { FadeIn } from "@/components/motion/fade-in";
 import { Button } from "@/components/ui/button";
+import { Turnstile } from "@/components/ui/turnstile";
+import { isFormSessionError, useFormSession } from "@/hooks/use-form-session";
+import {
+  validateEmail,
+  validateMessage,
+  validateName,
+  validatePhone,
+} from "@/lib/contact-validation";
 import { cn } from "@/lib/utils";
 
 import { serviceOptions } from "../_data/form-options";
@@ -52,6 +60,11 @@ export function ContactForm({ compact = false }: { compact?: boolean }) {
   >({});
   const [status, setStatus] = useState<Status>("idle");
   const [errorMessage, setErrorMessage] = useState("");
+  // Anti-spam: Turnstile token, server-signed form session, honeypot.
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  const formSession = useFormSession();
+  const honeypotRef = useRef<HTMLInputElement>(null);
 
   function update<K extends keyof FormValues>(key: K, value: FormValues[K]) {
     setValues((prev) => ({ ...prev, [key]: value }));
@@ -60,14 +73,16 @@ export function ContactForm({ compact = false }: { compact?: boolean }) {
 
   function validate(): boolean {
     const next: Partial<Record<keyof FormValues, string>> = {};
-    if (!values.firstName.trim()) next.firstName = "First name is required.";
-    if (!values.lastName.trim()) next.lastName = "Last name is required.";
-    if (!values.phone.trim()) next.phone = "Phone number is required.";
-    if (!values.email.trim()) {
-      next.email = "Email is required.";
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email)) {
-      next.email = "Enter a valid email address.";
-    }
+    const firstName = validateName(values.firstName, "First name", true);
+    if (firstName) next.firstName = firstName;
+    const lastName = validateName(values.lastName, "Last name", true);
+    if (lastName) next.lastName = lastName;
+    const phone = validatePhone(values.phone);
+    if (phone) next.phone = phone;
+    const email = validateEmail(values.email);
+    if (email) next.email = email;
+    const message = validateMessage(values.message);
+    if (message) next.message = message;
     setErrors(next);
     return Object.keys(next).length === 0;
   }
@@ -76,18 +91,32 @@ export function ContactForm({ compact = false }: { compact?: boolean }) {
     e.preventDefault();
     if (status === "loading") return;
     if (!validate()) return;
+    if (!turnstileToken) {
+      setStatus("error");
+      setErrorMessage(
+        "Please wait for the verification below to complete, then submit again."
+      );
+      return;
+    }
 
     setStatus("loading");
     setErrorMessage("");
     try {
+      if (!formSession.getToken()) await formSession.refresh();
       const response = await fetch("/api/contact", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify({
+          ...values,
+          turnstileToken,
+          formToken: formSession.getToken(),
+          companyFax: honeypotRef.current?.value ?? "",
+        }),
       });
 
       if (!response.ok) {
         const data = await response.json().catch(() => null);
+        if (isFormSessionError(data?.code)) void formSession.refresh();
         throw new Error(
           data?.error ?? "Something went wrong. Please try again."
         );
@@ -95,7 +124,13 @@ export function ContactForm({ compact = false }: { compact?: boolean }) {
 
       setStatus("success");
       setValues(initialValues);
+      // The used Turnstile token is discarded; the widget re-renders with
+      // a fresh one if the visitor sends another message.
+      setTurnstileToken("");
+      void formSession.refresh();
     } catch (error) {
+      // Turnstile tokens are single-use — get a fresh one for a retry.
+      setTurnstileReset((n) => n + 1);
       setStatus("error");
       setErrorMessage(
         error instanceof Error
@@ -263,23 +298,55 @@ export function ContactForm({ compact = false }: { compact?: boolean }) {
 
         <div>
           <label htmlFor="message" className={labelClass}>
-            Message / Details
+            Message / Details <span aria-hidden>*</span>
           </label>
           <textarea
             id="message"
             name="message"
             rows={compact ? 3 : 4}
+            required
             placeholder="Tell us a bit more about what you need"
             disabled={status === "loading"}
             value={values.message}
             onChange={(e) => update("message", e.target.value)}
+            aria-invalid={!!errors.message}
+            aria-describedby={errors.message ? "message-error" : undefined}
             className={cn(
               inputClass,
               "mt-1.5 resize-y",
               compact && compactInputClass
             )}
           />
+          {errors.message && (
+            <p id="message-error" className={errorClass}>
+              {errors.message}
+            </p>
+          )}
         </div>
+
+        {/* Honeypot — hidden from people and screen readers; bots fill it. */}
+        <div
+          aria-hidden
+          className="absolute -left-[9999px] h-px w-px overflow-hidden"
+        >
+          <label>
+            Leave this empty
+            <input
+              ref={honeypotRef}
+              name="companyFax"
+              type="text"
+              tabIndex={-1}
+              autoComplete="off"
+              defaultValue=""
+            />
+          </label>
+        </div>
+
+        <Turnstile
+          onToken={setTurnstileToken}
+          resetSignal={turnstileReset}
+          className="min-h-[65px]"
+        />
 
         {status === "error" && (
           <div className="bg-error/10 text-error flex items-center gap-2 rounded-sm p-3 text-sm">

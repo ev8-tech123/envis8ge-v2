@@ -17,5 +17,17 @@
     // secret half of this integration; set it with
     // `wrangler secret put RESEND_API_KEY` (never stored in this repo).
     "RESEND_SEGMENT_ID": "62d0fb84-cdd0-4b02-b211-4be31c3f7006"
-  }
+  },
+  // Contact-form anti-spam: 3 submissions per minute per IP on
+  // POST /api/contact (src/lib/anti-spam.ts). If this binding is missing
+  // the route fails closed with a 503. The Turnstile and form-token
+  // secrets are Worker secrets (`wrangler secret put TURNSTILE_SECRET_KEY`
+  // and `wrangler secret put FORM_TOKEN_SECRET`), never stored here.
+  "ratelimits": [
+    {
+      "name": "CONTACT_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 3, "period": 60 }
+    }
+  ]
 }
